@@ -1,0 +1,48 @@
+x-service: &service
+  build:
+    context: ./services
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 3s
+    retries: 20
+
+services:
+  auth:
+    <<: *service
+    build: { context: ./services, args: { SERVICE: auth } }
+    ports: ["8001:8000"]
+
+  catalog:
+    <<: *service
+    build: { context: ./services, args: { SERVICE: catalog } }
+    environment: { TEST_MODE: "1" }
+    ports: ["8002:8000"]
+
+  payments:
+    <<: *service
+    build: { context: ./services, args: { SERVICE: payments } }
+    ports: ["8004:8000"]
+
+  orders:
+    <<: *service
+    build: { context: ./services, args: { SERVICE: orders } }
+    environment:
+      AUTH_URL: http://auth:8000
+      CATALOG_URL: http://catalog:8000
+      PAYMENTS_URL: http://payments:8000
+    ports: ["8003:8000"]
+    depends_on:
+      auth: { condition: service_healthy }
+      catalog: { condition: service_healthy }
+      payments: { condition: service_healthy }
+
+  web:
+    <<: *service
+    build: { context: ./services, args: { SERVICE: web } }
+    environment:
+      AUTH_URL: http://auth:8000
+      CATALOG_URL: http://catalog:8000
+      ORDERS_URL: http://orders:8000
+    ports: ["8080:8000"]
+    depends_on:
+      orders: { condition: service_healthy }
