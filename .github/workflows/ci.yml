@@ -19,7 +19,12 @@ jobs:
     name: API + contract tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (repo uses SHA-256 object format; actions/checkout only fetches SHA-1)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-python@v5
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip }
       - run: pip install -r requirements.txt
@@ -55,7 +60,12 @@ jobs:
         browser: [chromium, firefox, webkit]
         shard: [1, 2]
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (repo uses SHA-256 object format; actions/checkout only fetches SHA-1)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-python@v5
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip }
       - run: pip install -r requirements.txt
@@ -83,7 +93,12 @@ jobs:
     runs-on: ubuntu-latest
     needs: api-and-contract
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (repo uses SHA-256 object format; actions/checkout only fetches SHA-1)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
       - run: docker compose up -d --build --wait
       - uses: grafana/setup-k6-action@v1
       - run: k6 run tests/perf/orders_load.js --summary-export=k6-summary.json
@@ -97,7 +112,12 @@ jobs:
     needs: [api-and-contract, ui]
     if: always()
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (repo uses SHA-256 object format; actions/checkout only fetches SHA-1)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-python@v5
         with: { python-version: "${{ env.PYTHON_VERSION }}" }
       - uses: actions/download-artifact@v4
