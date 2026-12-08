@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["order_id", "email", "product_id", "quantity", "total", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "order_id": {"type": "string", "format": "uuid"},
+    "email": {"type": "string"},
+    "product_id": {"type": "integer"},
+    "quantity": {"type": "integer", "minimum": 1},
+    "total": {"type": "number", "exclusiveMinimum": 0},
+    "status": {"enum": ["paid"]}
+  }
+}

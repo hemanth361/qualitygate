@@ -9,3 +9,4 @@ results/
 pacts/
 log/
 k6-summary.json
+*.log
