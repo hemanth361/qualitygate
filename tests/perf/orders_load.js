@@ -4,6 +4,7 @@ import { check, sleep } from "k6";
 
 const AUTH = __ENV.AUTH_URL || "http://localhost:8001";
 const ORDERS = __ENV.ORDERS_URL || "http://localhost:8003";
+const CATALOG = __ENV.CATALOG_URL || "http://localhost:8002";
 
 export const options = {
   scenarios: {
@@ -25,6 +26,8 @@ export const options = {
 };
 
 export function setup() {
+  // Start from seed stock so repeated runs measure latency, not leftover inventory.
+  http.post(`${CATALOG}/_test/reset`);
   const res = http.post(`${AUTH}/login`,
     JSON.stringify({ email: "demo@qualitygate.dev", password: "Passw0rd!" }),
     { headers: { "Content-Type": "application/json" } });

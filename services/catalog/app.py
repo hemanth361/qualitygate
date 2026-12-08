@@ -7,7 +7,9 @@ from fastapi import FastAPI, HTTPException
 app = FastAPI(title="catalog")
 
 SEED = {
-    1: {"id": 1, "name": "Smart Meter Mini", "price": 49.99, "stock": 1000},
+    # Product 1 is the load-test SKU: stock is configurable so k6 never exhausts it mid-run.
+    1: {"id": 1, "name": "Smart Meter Mini", "price": 49.99,
+        "stock": int(os.getenv("SEED_STOCK", "1000"))},
     2: {"id": 2, "name": "Grid Gateway", "price": 199.0, "stock": 5},
     3: {"id": 3, "name": "Sensor Pack", "price": 19.5, "stock": 0},
 }

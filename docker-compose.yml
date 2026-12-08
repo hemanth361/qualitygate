@@ -15,7 +15,7 @@ services:
   catalog:
     <<: *service
     build: { context: ./services, args: { SERVICE: catalog } }
-    environment: { TEST_MODE: "1" }
+    environment: { TEST_MODE: "1", SEED_STOCK: "100000" }
     ports: ["8002:8000"]
 
   payments:
