@@ -60,7 +60,7 @@ def test_retries_the_same_event_until_acknowledged(payments, receiver, monkeypat
     assert payments.deliver({"id": "evt_1", "type": "charge.succeeded"}) is True
 
     assert [json.loads(body)["id"] for _, body in receiver.received] == ["evt_1"] * 3
-    for (header, body), t in zip(receiver.received, (1000, 1001, 1002)):
+    for (header, body), t in zip(receiver.received, (1000, 1001, 1002), strict=True):
         mac = hmac.new(SECRET.encode(), b"%d." % t + body, hashlib.sha256).hexdigest()
         assert header == f"t={t},v1={mac}", "each attempt must be signed with its own time"
 

@@ -183,8 +183,8 @@ def payment_webhook(body: bytes = Depends(raw_body), payment_signature: str = He
         event = json.loads(body)
         event_id, kind, data = event["id"], event["type"], event["data"]
         order_id, amount = data["order_id"], data["amount"]
-    except (ValueError, KeyError, TypeError):
-        raise HTTPException(status_code=400, detail="malformed event")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail="malformed event") from exc
 
     with LOCK:
         if event_id in SEEN_EVENTS:

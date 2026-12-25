@@ -69,11 +69,13 @@ No card network is involved. As in a real provider's test mode, the card number 
 
 These tests run without retries in CI: a double charge that shows up one run in three is a bug, not flakiness.
 
-### Results (2026-12-25, Windows laptop, Python 3.10, services run as local processes)
+### Results (2026-12-25)
 
 | Check | Result |
 |---|---|
-| Payment tests | 40 passed in 15 s on 4 workers; 3 further runs in a row, same result |
+| Payment tests in CI, against the Docker stack | 40 passed in 13 s on 4 workers ([run](https://github.com/hemanth361/qualitygate/actions/runs/51808844467)) |
+| Same tests on a Windows laptop, services as local processes | 40 passed in 15 s, three runs in a row |
+| Order flow under k6 load in the same CI run, now sending a webhook per charge | p95 21.7 ms, 0 of 2,172 requests failed (20.2 ms in the last run before this change; one run each, on shared runners) |
 | Deliberately broken versions of the services | 16 of 16 caught (new key per attempt, timeout treated as "not charged", signature ignoring the timestamp, no de-dupe, ...) |
 
 Defects in the earlier services that this work fixed:
