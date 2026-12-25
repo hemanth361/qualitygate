@@ -71,6 +71,9 @@ def buy(product_id: int, request: Request, card_number: str = Form(...)):
     except httpx.TimeoutException:
         return HTMLResponse(page('<p class="error" data-testid="order-error">Order failed: '
                                  'service unavailable, please retry</p>').body, status_code=503)
+    if r.status_code == 202:
+        return page('<p data-testid="order-pending">Order received. We are confirming your payment; '
+                    'do not pay again.</p><a href="/products">Continue shopping</a>')
     if r.status_code != 201:
         return page(f'<p class="error" data-testid="order-error">Order failed: '
                     f'{r.json().get("detail")}</p><a href="/products">Back</a>')

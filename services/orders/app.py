@@ -1,12 +1,21 @@
-"""Orders service: orchestrates auth -> catalog -> payments."""
+"""Orders service: orchestrates auth -> catalog -> payments, and settles orders from webhooks."""
+import hashlib
+import hmac
+import json
+import logging
 import os
+import threading
+import time
 import uuid
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 app = FastAPI(title="orders")
+log = logging.getLogger("uvicorn.error")
 
 AUTH_URL = os.getenv("AUTH_URL", "http://127.0.0.1:8001")
 CATALOG_URL = os.getenv("CATALOG_URL", "http://127.0.0.1:8002")
@@ -17,13 +26,30 @@ PAYMENTS_URL = os.getenv("PAYMENTS_URL", "http://127.0.0.1:8004")
 TIMEOUT = float(os.getenv("DOWNSTREAM_TIMEOUT_S", "3"))
 http = httpx.Client(timeout=TIMEOUT)
 
+# Two short attempts fit inside the storefront's own 3 s timeout.
+PAYMENT_TIMEOUT_S = float(os.getenv("PAYMENT_TIMEOUT_S", "1"))
+PAYMENT_ATTEMPTS = 2
+PAYMENT_BACKOFF_S = 0.1
+
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
+WEBHOOK_TOLERANCE_S = 300
+
 ORDERS: dict[str, dict] = {}
+SEEN_EVENTS: set[str] = set()
+LOCK = threading.Lock()
 
 
 class OrderRequest(BaseModel):
     product_id: int
     quantity: int = Field(default=1, ge=1)
     card_number: str
+
+
+@app.exception_handler(RequestValidationError)
+def validation_error(_: Request, exc: RequestValidationError):
+    """FastAPI's default 422 echoes the rejected input, which here can be a card number."""
+    return JSONResponse(status_code=422, content={
+        "detail": [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]})
 
 
 @app.get("/health")
@@ -36,6 +62,51 @@ def _user(authorization: str) -> str:
     if r.status_code != 200:
         raise HTTPException(status_code=401, detail="unauthorized")
     return r.json()["email"]
+
+
+def _settle(order_id: str, status: str) -> bool:
+    """Move a pending order to its final status, once. The API call and the webhook race for
+    this, and only the winner of a failed payment gives the stock back."""
+    with LOCK:
+        order = ORDERS[order_id]
+        if order["status"] != "pending":
+            return False
+        order["status"] = status
+    if status == "payment_failed":
+        try:
+            http.post(f"{CATALOG_URL}/products/{order['product_id']}/release",
+                      params={"quantity": order["quantity"]}).raise_for_status()
+        except httpx.HTTPError as exc:
+            log.error("stock not released for order %s: %s", order_id, type(exc).__name__)
+    return True
+
+
+def _charge(order: dict, card_number: str) -> str:
+    """Return paid, declined, unavailable (certainly not charged) or unknown (maybe charged).
+
+    Every attempt carries the same Idempotency-Key, so retrying after a timeout can't charge twice.
+    """
+    maybe_charged = False
+    for attempt in range(PAYMENT_ATTEMPTS):
+        if attempt:
+            time.sleep(PAYMENT_BACKOFF_S)
+        try:
+            r = http.post(f"{PAYMENTS_URL}/charges", timeout=PAYMENT_TIMEOUT_S,
+                          headers={"Idempotency-Key": f"order-{order['order_id']}"},
+                          json={"order_id": order["order_id"], "amount": order["total"],
+                                "card_number": card_number})
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue  # the request never left, so nothing was charged
+        except httpx.TransportError:
+            maybe_charged = True
+            continue
+        if r.status_code == 201:
+            return "paid"
+        if r.status_code in (400, 402, 422):
+            return "declined"
+        if r.status_code != 503:  # 409: an earlier attempt is still running
+            maybe_charged = True
+    return "unknown" if maybe_charged else "unavailable"
 
 
 @app.post("/orders", status_code=201)
@@ -52,16 +123,27 @@ def create_order(req: OrderRequest, authorization: str = Header(default="")):
     if reserve.status_code == 409:
         raise HTTPException(status_code=409, detail="insufficient stock")
 
+    # Stored before charging: the webhook can arrive before the charge response does.
     order_id = str(uuid.uuid4())
-    charge = http.post(f"{PAYMENTS_URL}/charges", json={
-        "order_id": order_id, "amount": price * req.quantity, "card_number": req.card_number})
-    if charge.status_code != 201:
-        raise HTTPException(status_code=402, detail="payment failed")
-
     order = {"order_id": order_id, "email": email, "product_id": req.product_id,
-             "quantity": req.quantity, "total": round(price * req.quantity, 2), "status": "paid"}
+             "quantity": req.quantity, "total": round(price * req.quantity, 2),
+             "status": "pending"}
     ORDERS[order_id] = order
-    return order
+
+    outcome = _charge(order, req.card_number)
+    if outcome == "paid":
+        _settle(order_id, "paid")
+    elif outcome in ("declined", "unavailable"):
+        _settle(order_id, "payment_failed")
+    if outcome == "unavailable":
+        raise HTTPException(status_code=503, detail="payment provider unavailable")
+
+    # With an unknown outcome the webhook may still have settled the order by now.
+    with LOCK:
+        result = dict(order)
+    if result["status"] == "payment_failed":
+        raise HTTPException(status_code=402, detail="payment failed")
+    return JSONResponse(status_code=202 if result["status"] == "pending" else 201, content=result)
 
 
 @app.get("/orders/{order_id}")
@@ -71,3 +153,50 @@ def get_order(order_id: str, authorization: str = Header(default="")):
     if not order or order["email"] != email:
         raise HTTPException(status_code=404, detail="order not found")
     return order
+
+
+async def raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
+def _verify_signature(body: bytes, header: str) -> None:
+    """Check `t=<unix>,v1=<hmac>[,v1=<hmac>]` over the exact bytes received."""
+    pairs = [part.strip().partition("=") for part in header.split(",")]
+    timestamp = next((v for k, _, v in pairs if k == "t"), "")
+    if not (timestamp.isascii() and timestamp.isdigit()):
+        raise HTTPException(status_code=400, detail="invalid signature")
+    expected = hmac.new(WEBHOOK_SECRET.encode(), f"{timestamp}.".encode() + body,
+                        hashlib.sha256).hexdigest().encode()
+    # Several v1 values are allowed so the sender can rotate secrets without downtime.
+    if not any(hmac.compare_digest(expected, v.encode()) for k, _, v in pairs if k == "v1"):
+        raise HTTPException(status_code=400, detail="invalid signature")
+    if abs(time.time() - int(timestamp)) > WEBHOOK_TOLERANCE_S:
+        raise HTTPException(status_code=400, detail="timestamp outside tolerance")
+
+
+@app.post("/webhooks/payments")
+def payment_webhook(body: bytes = Depends(raw_body), payment_signature: str = Header(default="")):
+    if not WEBHOOK_SECRET:  # fail closed: an unset secret must not mean "accept anything"
+        raise HTTPException(status_code=503, detail="webhooks are not configured")
+    _verify_signature(body, payment_signature)
+    try:
+        event = json.loads(body)
+        event_id, kind, data = event["id"], event["type"], event["data"]
+        order_id, amount = data["order_id"], data["amount"]
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=400, detail="malformed event")
+
+    with LOCK:
+        if event_id in SEEN_EVENTS:
+            return {"result": "duplicate"}
+        SEEN_EVENTS.add(event_id)
+
+    # Anything we can't act on is still acknowledged, or the provider would retry it for nothing.
+    status = {"charge.succeeded": "paid", "charge.failed": "payment_failed"}.get(kind)
+    order = ORDERS.get(order_id)
+    if not status or not order:
+        return {"result": "ignored"}
+    if amount != order["total"]:
+        log.error("webhook %s: amount %s does not match order %s", event_id, amount, order_id)
+        return {"result": "ignored"}
+    return {"result": "applied" if _settle(order_id, status) else "ignored"}

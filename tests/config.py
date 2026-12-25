@@ -13,6 +13,7 @@ URLS = {
 DEMO_USER = {"email": "demo@qualitygate.dev", "password": "Passw0rd!"}
 GOOD_CARD = "4242424242424242"
 DECLINED_CARD = "4000000000000002"
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "whsec_sandbox_only")
 
 
 class ApiClient:

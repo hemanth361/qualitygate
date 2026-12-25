@@ -5,6 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.config import DECLINED_CARD, DEMO_USER, URLS
+from tests.payments.cards import RESPONSE_LOST
 from tests.ui.pages.catalog_page import CatalogPage
 from tests.ui.pages.login_page import LoginPage
 
@@ -43,3 +44,8 @@ def test_purchase_shows_confirmation_and_total(catalog):
 def test_declined_card_shows_payment_error(catalog):
     result = catalog.buy(1, card_number=DECLINED_CARD)
     expect(result.error).to_contain_text("payment failed")
+
+
+def test_unconfirmed_payment_tells_customer_not_to_pay_again(catalog):
+    result = catalog.buy(1, card_number=RESPONSE_LOST)
+    expect(result.pending).to_contain_text("do not pay again")

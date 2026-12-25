@@ -1,4 +1,4 @@
-.PHONY: install up down api ui contract perf quarantine report all
+.PHONY: install up down api payments ui contract perf quarantine report all
 
 install:
 	pip install -r requirements.txt
@@ -12,6 +12,9 @@ down:
 
 api:
 	pytest tests/api -n 4 --dist loadgroup --reruns 2 --alluredir=allure-results
+
+payments:
+	pytest tests/payments -n 4 --dist loadgroup --alluredir=allure-results
 
 ui:
 	pytest tests/ui --browser chromium --browser firefox --browser webkit -n 3 --alluredir=allure-results
@@ -29,4 +32,4 @@ quarantine:
 report:
 	allure serve allure-results
 
-all: up api contract ui perf
+all: up api payments contract ui perf

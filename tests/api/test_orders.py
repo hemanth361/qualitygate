@@ -13,6 +13,7 @@ def test_create_order_happy_path(orders_api):
     assert r.status_code == 201
     order = r.json()
     assert_schema(order, "order")
+    assert order["status"] == "paid"
     assert order["total"] == pytest.approx(99.98)
 
 

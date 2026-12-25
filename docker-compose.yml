@@ -21,6 +21,9 @@ services:
   payments:
     <<: *service
     build: { context: ./services, args: { SERVICE: payments } }
+    environment:
+      WEBHOOK_URL: http://orders:8000/webhooks/payments
+      WEBHOOK_SECRET: &webhook_secret whsec_sandbox_only  # test value, shared with orders
     ports: ["8004:8000"]
 
   orders:
@@ -30,6 +33,7 @@ services:
       AUTH_URL: http://auth:8000
       CATALOG_URL: http://catalog:8000
       PAYMENTS_URL: http://payments:8000
+      WEBHOOK_SECRET: *webhook_secret
     ports: ["8003:8000"]
     depends_on:
       auth: { condition: service_healthy }

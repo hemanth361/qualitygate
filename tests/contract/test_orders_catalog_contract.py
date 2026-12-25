@@ -48,6 +48,17 @@ def test_consumer_reserve_stock(pact):
     assert r.json()["reserved"] == 1
 
 
+def test_consumer_release_stock(pact):
+    (pact.given("product 1 exists")
+         .upon_receiving("a stock release for product 1 after a failed payment")
+         .with_request("POST", "/products/1/release", query={"quantity": ["1"]})
+         .will_respond_with(200, body={"product_id": 1, "released": 1,
+                                       "remaining": Format().integer}))
+    with pact:
+        r = requests.post(f"{pact.uri}/products/1/release", params={"quantity": 1}, timeout=5)
+    assert r.json()["released"] == 1
+
+
 def test_provider_honours_orders_contract():
     """Run after the consumer tests: verifies the real catalog against the generated pact."""
     pact_file = PACT_DIR / "orders-catalog.json"

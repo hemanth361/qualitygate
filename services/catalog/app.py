@@ -1,6 +1,7 @@
 """Catalog service: product listing and stock."""
 import copy
 import os
+import threading
 
 from fastapi import FastAPI, HTTPException
 
@@ -14,6 +15,7 @@ SEED = {
     3: {"id": 3, "name": "Sensor Pack", "price": 19.5, "stock": 0},
 }
 PRODUCTS = copy.deepcopy(SEED)
+STOCK_LOCK = threading.Lock()  # check-then-decrement must be atomic or parallel orders oversell
 
 
 @app.post("/_test/reset")
@@ -21,8 +23,8 @@ def reset():
     """Test-only hook: restores seed stock so tests stay independent."""
     if os.getenv("TEST_MODE") != "1":
         raise HTTPException(status_code=404)
-    PRODUCTS.clear()
-    PRODUCTS.update(copy.deepcopy(SEED))
+    with STOCK_LOCK:
+        PRODUCTS.update(copy.deepcopy(SEED))
     return {"reset": True}
 
 
@@ -48,7 +50,19 @@ def reserve(product_id: int, quantity: int = 1):
     product = get_product(product_id)
     if quantity < 1:
         raise HTTPException(status_code=422, detail="quantity must be >= 1")
-    if product["stock"] < quantity:
-        raise HTTPException(status_code=409, detail="insufficient stock")
-    product["stock"] -= quantity
-    return {"product_id": product_id, "reserved": quantity, "remaining": product["stock"]}
+    with STOCK_LOCK:
+        if product["stock"] < quantity:
+            raise HTTPException(status_code=409, detail="insufficient stock")
+        product["stock"] -= quantity
+        return {"product_id": product_id, "reserved": quantity, "remaining": product["stock"]}
+
+
+@app.post("/products/{product_id}/release")
+def release(product_id: int, quantity: int = 1):
+    """Undo a reservation whose payment failed."""
+    product = get_product(product_id)
+    if quantity < 1:
+        raise HTTPException(status_code=422, detail="quantity must be >= 1")
+    with STOCK_LOCK:
+        product["stock"] += quantity
+        return {"product_id": product_id, "released": quantity, "remaining": product["stock"]}

@@ -19,15 +19,16 @@ flowchart LR
     W --> O[orders :8003]
     O --> A
     O --> C
-    O --> P[payments :8004]
+    O -->|Idempotency-Key| P[payments :8004]
+    P -.->|signed webhook| O
 ```
 
 | Service  | Responsibility                               |
 |----------|----------------------------------------------|
 | auth     | Login and bearer token validation            |
 | catalog  | Products, stock and reservations             |
-| payments | Charge processing (deterministic decline card) |
-| orders   | Orchestrates auth → catalog → payments       |
+| payments | Sandbox charge processor: idempotency keys, signed webhooks, a test card per failure |
+| orders   | Orchestrates auth → catalog → payments; settles unconfirmed payments from webhooks |
 | web      | Server-rendered storefront for UI tests      |
 
 ## Test strategy
@@ -35,6 +36,7 @@ flowchart LR
 | Layer        | Tooling                                   | What it proves                                            | Where |
 |--------------|-------------------------------------------|-----------------------------------------------------------|-------|
 | API          | Pytest, Requests, JSON Schema, pytest-xdist | Each service's behaviour, error paths, response contracts | `tests/api` |
+| Payments     | Pytest, sandbox test cards, HMAC-signed events | No double charges, no forged events, and stock and money agree after every failure | `tests/payments` |
 | Contract     | Pact (consumer-driven)                    | `orders` and `catalog` can deploy independently without breaking each other | `tests/contract` |
 | UI / E2E     | Playwright, Page Object Model             | Critical user journeys on Chromium, Firefox and WebKit    | `tests/ui` |
 | Performance  | k6                                        | Order flow holds p95 < 500 ms and < 1% errors under load  | `tests/perf` |
@@ -50,6 +52,43 @@ Most coverage sits at the API layer, where tests are fastest and most stable. UI
 - **Flaky test quarantine.** A pytest hook records every test's outcome per run (including pass-after-retry). `tools/flaky_quarantine.py` analyses the last 30 runs, quarantines tests that flip, and automatically releases them once they pass consistently. Quarantined tests still run, so they can't hide real regressions forever.
 - **Living report.** Allure results from every job merge into one report published to GitHub Pages on each push to `main`.
 
+## Payment sandbox
+
+No card network is involved. As in a real provider's test mode, the card number picks the scenario, so each failure can be reproduced on demand. Decline cards use Stripe's published test numbers; the infrastructure failures use numbers defined in `tests/payments/cards.py`.
+
+| What goes wrong | What must happen |
+|---|---|
+| Card declined | 402, reserved stock returned |
+| Provider down | One retry, then 503, stock returned, nothing charged |
+| Card charged, response lost | Retry with the same `Idempotency-Key` gets the first result: one charge, order paid |
+| Every response lost | 202 `pending`, stock stays reserved, the webhook settles it as paid or failed |
+| 10 identical requests at once | One charge; the other nine get 409 |
+| Same key, different amount or card | 422, original charge untouched |
+| Forged, altered, stale or replayed webhook | Rejected or acknowledged as a duplicate; the order does not change |
+| Webhook amount differs from the order | Acknowledged but ignored |
+
+These tests run without retries in CI: a double charge that shows up one run in three is a bug, not flakiness.
+
+### Results (2026-12-25, Windows laptop, Python 3.10, services run as local processes)
+
+| Check | Result |
+|---|---|
+| Payment tests | 40 passed in 15 s on 4 workers; 3 further runs in a row, same result |
+| Deliberately broken versions of the services | 16 of 16 caught (new key per attempt, timeout treated as "not charged", signature ignoring the timestamp, no de-dupe, ...) |
+
+Defects in the earlier services that this work fixed:
+
+- A declined payment kept its stock reserved forever.
+- An invalid order request got its card number echoed back in FastAPI's default 422 body.
+- Stock was checked and decremented in two unguarded steps, so parallel orders could oversell. Found by reading the code; no test reproduces it.
+
+### Limits
+
+- State is in memory, so keys, orders and seen events are lost on restart, and keys never expire.
+- If every response *and* the webhook are lost, the order stays pending. `GET /charges?order_id=` has the answer, but no reconciliation job reads it yet.
+- `POST /orders` takes no idempotency key itself, so a double-clicked Buy button still makes two orders.
+- This tests the integration pattern against a simulator, not Stripe's or Razorpay's own sandbox.
+
 ## Run it locally
 
 Requires Docker, Python 3.12+ and (optionally) k6.
@@ -58,6 +97,7 @@ Requires Docker, Python 3.12+ and (optionally) k6.
 make install     # Python deps + Playwright browsers
 make up          # build and start all 5 services (waits for health checks)
 make api         # API tests in parallel
+make payments    # idempotency, webhooks, failure paths
 make contract    # Pact consumer, then provider verification
 make ui          # UI tests on all 3 browsers
 make perf        # k6 load test with SLO thresholds
@@ -67,6 +107,8 @@ make down
 
 Run only the critical path: `pytest -m smoke`.
 
+Without Docker: `python tools/local_stack.py pytest tests/payments -n 4 --dist loadgroup` starts the five services, runs the command and stops them.
+
 ## Project layout
 
 ```
@@ -75,12 +117,14 @@ tests/
   config.py          URLs, test data, ApiClient
   conftest.py        fixtures, run-history recorder, quarantine hook
   api/               API tests + JSON schemas
+  payments/          idempotency, webhooks, failure paths
   contract/          Pact consumer + provider verification
   ui/pages/          Page Objects
   ui/                Playwright journeys
   perf/              k6 scripts
 tools/
   flaky_quarantine.py
+  local_stack.py     run the services without Docker
 .github/workflows/ci.yml
 ```
 
@@ -88,7 +132,7 @@ tools/
 
 ```mermaid
 flowchart LR
-    A[API + contract] --> P[k6 performance]
+    A[API + payments + contract] --> P[k6 performance]
     A --> R[Allure report + quarantine]
     U[UI matrix: 3 browsers x 2 shards] --> R
     R --> G[GitHub Pages]
@@ -96,6 +140,8 @@ flowchart LR
 
 ## Roadmap
 
+- Reconciliation job for orders whose webhook never arrives
+- Idempotency key on `POST /orders`
+- Demo GIF
 - Pact Broker with `can-i-deploy` checks
-- Ephemeral Kubernetes environments per pull request (kind + Helm)
 - Visual regression snapshots for the storefront

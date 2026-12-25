@@ -20,6 +20,10 @@ class OrderResultPage(BasePage):
         return self.by_testid("order-confirmation")
 
     @property
+    def pending(self):
+        return self.by_testid("order-pending")
+
+    @property
     def total(self):
         return self.by_testid("order-total")
 

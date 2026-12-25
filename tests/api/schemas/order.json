@@ -9,6 +9,6 @@
     "product_id": {"type": "integer"},
     "quantity": {"type": "integer", "minimum": 1},
     "total": {"type": "number", "exclusiveMinimum": 0},
-    "status": {"enum": ["paid"]}
+    "status": {"enum": ["pending", "paid", "payment_failed"]}
   }
 }

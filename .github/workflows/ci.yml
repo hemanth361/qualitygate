@@ -35,6 +35,12 @@ jobs:
         run: >
           pytest tests/api -n 4 --dist loadgroup --reruns 2
           --junitxml=results/junit-api.xml --alluredir=allure-results
+      # No --reruns here: a double charge that shows up one run in three is a bug, not flakiness.
+      - name: Payment sandbox tests (idempotency, webhooks, failure paths)
+        env: { RUN_LABEL: payments }
+        run: >
+          pytest tests/payments -n 4 --dist loadgroup
+          --junitxml=results/junit-payments.xml --alluredir=allure-results
       - name: Contract tests - consumer (orders) generates pact
         run: pytest tests/contract -k consumer --alluredir=allure-results
       - name: Contract tests - provider (catalog) verifies pact
