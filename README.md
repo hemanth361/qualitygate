@@ -21,6 +21,7 @@ flowchart LR
     O --> C
     O -->|Idempotency-Key| P[payments :8004]
     P -.->|signed webhook| O
+    O -.->|reconcile: cancel key or get the charge| P
 ```
 
 | Service  | Responsibility                               |
@@ -28,7 +29,7 @@ flowchart LR
 | auth     | Login and bearer token validation            |
 | catalog  | Products, stock and reservations             |
 | payments | Sandbox charge processor: idempotency keys, signed webhooks, a test card per failure |
-| orders   | Orchestrates auth → catalog → payments; settles unconfirmed payments from webhooks |
+| orders   | Orchestrates auth → catalog → payments; settles unconfirmed payments from webhooks, or by asking the provider |
 | web      | Server-rendered storefront for UI tests      |
 
 ## Test strategy
@@ -62,10 +63,14 @@ No card network is involved. As in a real provider's test mode, the card number 
 | Provider down | One retry, then 503, stock returned, nothing charged |
 | Card charged, response lost | Retry with the same `Idempotency-Key` gets the first result: one charge, order paid |
 | Every response lost | 202 `pending`, stock stays reserved, the webhook settles it as paid or failed |
+| Every response *and* the webhook lost | After 60 s the reconciler asks the provider and settles the order from its record |
+| Request lost before any charge | The reconciler cancels the payment key, then returns the stock |
 | 10 identical requests at once | One charge; the other nine get 409 |
 | Same key, different amount or card | 422, original charge untouched |
 | Forged, altered, stale or replayed webhook | Rejected or acknowledged as a duplicate; the order does not change |
 | Webhook amount differs from the order | Acknowledged but ignored |
+
+**Why the reconciler cancels instead of looking.** If the provider shows no charge, that isn't proof there won't be one: a delayed request may still arrive. Returning the stock then, and taking the money a moment later, is the worst outcome. `POST /charges/cancel` reads and closes the idempotency key in one step, so the answer is either the charge that was made or a guarantee that none can follow. If a charge is still running it answers 409 and the order waits for the next pass.
 
 These tests run without retries in CI: a double charge that shows up one run in three is a bug, not flakiness.
 
@@ -78,6 +83,14 @@ These tests run without retries in CI: a double charge that shows up one run in 
 | Order flow under k6 load in the same CI run, now sending a webhook per charge | p95 21.7 ms, 0 of 2,172 requests failed (20.2 ms in the last run before this change; one run each, on shared runners) |
 | Deliberately broken versions of the services | 16 of 16 caught (new key per attempt, timeout treated as "not charged", signature ignoring the timestamp, no de-dupe, ...) |
 
+Reconciliation, added 2026-12-27 (Windows laptop, services as local processes):
+
+| Check | Result |
+|---|---|
+| Payment tests, now 54 | 54 passed in 30 s on 4 workers |
+| API, contract and Chromium UI tests | 21, 4 and 6 passed |
+| Deliberately broken versions of the reconciler and the cancel endpoint | 13 of 13 caught (cancel that only looks, provider outage read as "not charged", no grace period, stock returned twice, ...) |
+
 Defects in the earlier services that this work fixed:
 
 - A declined payment kept its stock reserved forever.
@@ -87,7 +100,8 @@ Defects in the earlier services that this work fixed:
 ### Limits
 
 - State is in memory, so keys, orders and seen events are lost on restart, and keys never expire.
-- If every response *and* the webhook are lost, the order stays pending. `GET /charges?order_id=` has the answer, but no reconciliation job reads it yet.
+- The reconciler covers orders that are still pending in memory. If returning stock to the catalog fails, it is logged but not retried.
+- A captured amount that differs from the order is logged on every pass and left for a person; nothing refunds it.
 - `POST /orders` takes no idempotency key itself, so a double-clicked Buy button still makes two orders.
 - This tests the integration pattern against a simulator, not Stripe's or Razorpay's own sandbox.
 
@@ -142,7 +156,6 @@ flowchart LR
 
 ## Roadmap
 
-- Reconciliation job for orders whose webhook never arrives
 - Idempotency key on `POST /orders`
 - Demo GIF
 - Pact Broker with `can-i-deploy` checks

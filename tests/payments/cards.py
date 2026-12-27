@@ -13,3 +13,4 @@ RESPONSE_LOST_ONCE = "4000990000000044"     # charged, but the first response ti
 RESPONSE_LOST = "4000990000000051"          # charged, every response times out, webhook 3 s later
 DECLINE_LOST = "4000990000000069"           # declined, every response times out, webhook 3 s later
 RESPONSE_AND_WEBHOOK_LOST = "4000990000000077"  # charged, and nobody is ever told
+REQUEST_LOST = "4000990000000085"           # every request times out before a charge is made

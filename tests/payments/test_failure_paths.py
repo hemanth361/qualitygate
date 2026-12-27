@@ -6,8 +6,14 @@ import pytest
 
 from tests.api.helpers import assert_schema
 from tests.config import URLS, ApiClient
-from tests.payments.cards import (DECLINE_LOST, DECLINES, OUTAGE, OUTAGE_ONCE, RESPONSE_LOST,
-                                  RESPONSE_LOST_ONCE)
+from tests.payments.cards import (
+    DECLINE_LOST,
+    DECLINES,
+    OUTAGE,
+    OUTAGE_ONCE,
+    RESPONSE_LOST,
+    RESPONSE_LOST_ONCE,
+)
 from tests.payments.helpers import poll
 
 # One worker for all of them: they compare exact stock of product 2.

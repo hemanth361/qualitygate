@@ -2,7 +2,7 @@
 import pytest
 
 from tests.api.helpers import assert_schema
-from tests.config import DECLINED_CARD, GOOD_CARD, ApiClient, URLS
+from tests.config import DECLINED_CARD, GOOD_CARD, URLS, ApiClient
 
 pytestmark = pytest.mark.api
 

@@ -37,6 +37,7 @@ class Scenario:
     processing_s: float = 0  # time spent before the charge is decided
     outages: int = 0         # first N requests per key get a 503 and nothing is charged
     stalls: int = 0          # first N responses per key arrive too late to be read
+    drops: int = 0           # first N requests per key time out before a charge is even attempted
     webhook: bool = True
     webhook_delay_s: float = 0
 
@@ -55,6 +56,7 @@ SCENARIOS = {
     "4000990000000051": Scenario(stalls=ALWAYS, webhook_delay_s=3),
     "4000990000000069": Scenario(stalls=ALWAYS, webhook_delay_s=3, decline_code="generic_decline"),
     "4000990000000077": Scenario(stalls=ALWAYS, webhook=False),
+    "4000990000000085": Scenario(drops=ALWAYS),
 }
 
 
@@ -67,8 +69,9 @@ class Charge(BaseModel):
 @dataclass
 class KeyRecord:
     """What one Idempotency-Key has done so far. `response` stays None while in flight."""
-    fingerprint: str
+    fingerprint: str | None  # None: canceled before any charge used the key
     response: tuple[int, dict] | None = None
+    charge: dict | None = None
 
 
 @dataclass
@@ -99,25 +102,30 @@ def health():
 
 @app.post("/charges", status_code=201)
 def create_charge(charge: Charge, idempotency_key: str = Header(default="")):
-    if not 1 <= len(idempotency_key) <= 255:
-        raise HTTPException(status_code=400, detail="Idempotency-Key header of 1-255 characters "
-                                                    "is required")
+    _require_key(idempotency_key)
     scenario = SCENARIOS.get(charge.card_number, Scenario())
     fingerprint = hmac.new(FINGERPRINT_KEY, charge.model_dump_json().encode(),
                            hashlib.sha256).hexdigest()
 
     with LOCK:
         nth = STATE.requests[idempotency_key] = STATE.requests.get(idempotency_key, 0) + 1
+        dropped = nth <= scenario.drops
         record = STATE.keys.get(idempotency_key)
-        owner = record is None
+        owner = record is None and not dropped
         if owner:
             record = STATE.keys[idempotency_key] = KeyRecord(fingerprint)
-        elif record.fingerprint != fingerprint:
+        elif record is None:
+            pass  # dropped: leaves no trace of the key
+        elif record.fingerprint not in (None, fingerprint):
             raise HTTPException(status_code=422, detail="Idempotency-Key was already used with "
                                                         "different parameters")
         elif record.response is None:
             raise HTTPException(status_code=409, detail="a request with this Idempotency-Key "
                                                         "is still in progress")
+
+    if record is None:
+        time.sleep(STALL_S)
+        return JSONResponse(status_code=504, content={"detail": "processor timed out"})
 
     if owner:
         if nth <= scenario.outages:
@@ -133,11 +141,36 @@ def create_charge(charge: Charge, idempotency_key: str = Header(default="")):
                         headers={} if owner else {"Idempotency-Replayed": "true"})
 
 
+@app.post("/charges/cancel")
+def cancel_charge(idempotency_key: str = Header(default="")):
+    """Close a key for good and report what it did: the charge, or `canceled` if there is none.
+
+    Looking and closing happen under one lock. A caller that only looked could find no charge,
+    give the goods back, and then have a delayed request with the same key take the money.
+    """
+    _require_key(idempotency_key)
+    with LOCK:
+        record = STATE.keys.get(idempotency_key)
+        if record is None:
+            record = STATE.keys[idempotency_key] = KeyRecord(
+                None, (410, {"detail": "this Idempotency-Key was canceled"}))
+        elif record.response is None:
+            raise HTTPException(status_code=409, detail="a request with this Idempotency-Key "
+                                                        "is still in progress")
+        return record.charge or {"status": "canceled"}
+
+
 @app.get("/charges")
 def list_charges(order_id: str):
     """Every charge attempt recorded for an order, for reconciliation."""
     with LOCK:
         return [c for c in STATE.charges if c["order_id"] == order_id]
+
+
+def _require_key(key: str) -> None:
+    if not 1 <= len(key) <= 255:
+        raise HTTPException(status_code=400, detail="Idempotency-Key header of 1-255 characters "
+                                                    "is required")
 
 
 def _process(charge: Charge, scenario: Scenario, record: KeyRecord) -> None:
@@ -152,6 +185,7 @@ def _process(charge: Charge, scenario: Scenario, record: KeyRecord) -> None:
         response = (201, entry)
     with LOCK:
         STATE.charges.append(entry)
+        record.charge = entry
         record.response = response
     if WEBHOOK_URL and scenario.webhook:
         event = {"id": f"evt_{uuid.uuid4().hex}", "created": int(time.time()), "data": entry,

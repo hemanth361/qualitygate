@@ -1,4 +1,5 @@
-"""Orders service: orchestrates auth -> catalog -> payments, and settles orders from webhooks."""
+"""Orders service: orchestrates auth -> catalog -> payments, and settles orders from webhooks,
+or by asking the payment provider when no webhook comes."""
 import hashlib
 import hmac
 import json
@@ -7,6 +8,7 @@ import os
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -14,7 +16,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="orders")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    stop = threading.Event()
+    threading.Thread(target=_reconcile_loop, args=(stop,), daemon=True).start()
+    yield
+    stop.set()
+
+
+app = FastAPI(title="orders", lifespan=lifespan)
 log = logging.getLogger("uvicorn.error")
 
 AUTH_URL = os.getenv("AUTH_URL", "http://127.0.0.1:8001")
@@ -34,7 +45,12 @@ PAYMENT_BACKOFF_S = 0.1
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
 WEBHOOK_TOLERANCE_S = 300
 
+# How often to look for orders no webhook has settled, and how long to give the webhook first.
+RECONCILE_INTERVAL_S = float(os.getenv("RECONCILE_INTERVAL_S", "30"))
+RECONCILE_AFTER_S = float(os.getenv("RECONCILE_AFTER_S", "60"))
+
 ORDERS: dict[str, dict] = {}
+PENDING_SINCE: dict[str, float] = {}  # order id -> monotonic time, only while pending
 SEEN_EVENTS: set[str] = set()
 LOCK = threading.Lock()
 
@@ -65,13 +81,14 @@ def _user(authorization: str) -> str:
 
 
 def _settle(order_id: str, status: str) -> bool:
-    """Move a pending order to its final status, once. The API call and the webhook race for
-    this, and only the winner of a failed payment gives the stock back."""
+    """Move a pending order to its final status, once. The API call, the webhook and the
+    reconciler race for this, and only the winner of a failed payment gives the stock back."""
     with LOCK:
         order = ORDERS[order_id]
         if order["status"] != "pending":
             return False
         order["status"] = status
+        PENDING_SINCE.pop(order_id, None)
     if status == "payment_failed":
         try:
             http.post(f"{CATALOG_URL}/products/{order['product_id']}/release",
@@ -79,6 +96,10 @@ def _settle(order_id: str, status: str) -> bool:
         except httpx.HTTPError as exc:
             log.error("stock not released for order %s: %s", order_id, type(exc).__name__)
     return True
+
+
+def _payment_key(order_id: str) -> str:
+    return f"order-{order_id}"
 
 
 def _charge(order: dict, card_number: str) -> str:
@@ -92,7 +113,7 @@ def _charge(order: dict, card_number: str) -> str:
             time.sleep(PAYMENT_BACKOFF_S)
         try:
             r = http.post(f"{PAYMENTS_URL}/charges", timeout=PAYMENT_TIMEOUT_S,
-                          headers={"Idempotency-Key": f"order-{order['order_id']}"},
+                          headers={"Idempotency-Key": _payment_key(order["order_id"])},
                           json={"order_id": order["order_id"], "amount": order["total"],
                                 "card_number": card_number})
         except (httpx.ConnectError, httpx.ConnectTimeout):
@@ -128,7 +149,9 @@ def create_order(req: OrderRequest, authorization: str = Header(default="")):
     order = {"order_id": order_id, "email": email, "product_id": req.product_id,
              "quantity": req.quantity, "total": round(price * req.quantity, 2),
              "status": "pending"}
-    ORDERS[order_id] = order
+    with LOCK:
+        ORDERS[order_id] = order
+        PENDING_SINCE[order_id] = time.monotonic()
 
     outcome = _charge(order, req.card_number)
     if outcome == "paid":
@@ -144,6 +167,44 @@ def create_order(req: OrderRequest, authorization: str = Header(default="")):
     if result["status"] == "payment_failed":
         raise HTTPException(status_code=402, detail="payment failed")
     return JSONResponse(status_code=202 if result["status"] == "pending" else 201, content=result)
+
+
+def reconcile(order_id: str) -> str:
+    """Settle one pending order from the provider's own record, and return what was found.
+
+    Canceling the payment key gives a final answer either way: the charge that was made, or a
+    promise that none can be made any more. Only then is it safe to give the stock back.
+    """
+    r = http.post(f"{PAYMENTS_URL}/charges/cancel",
+                  headers={"Idempotency-Key": _payment_key(order_id)})
+    if r.status_code == 409:
+        return "in progress"
+    r.raise_for_status()
+    charge = r.json()
+    found = charge["status"]
+    if found == "captured" and charge["amount"] != ORDERS[order_id]["total"]:
+        log.error("reconcile: charged %s does not match order %s", charge["amount"], order_id)
+        return "amount mismatch"  # neither shipping nor refunding is safe: leave it to a person
+    status = {"captured": "paid", "failed": "payment_failed", "canceled": "payment_failed"}[found]
+    if _settle(order_id, status):
+        log.warning("reconcile: order %s is %s (charge %s)", order_id, status, found)
+    return found
+
+
+def reconcile_overdue() -> None:
+    cutoff = time.monotonic() - RECONCILE_AFTER_S
+    with LOCK:
+        overdue = [oid for oid, since in PENDING_SINCE.items() if since <= cutoff]
+    for order_id in overdue:
+        try:
+            reconcile(order_id)
+        except Exception as exc:  # noqa: BLE001 - one bad order must not stop the rest
+            log.error("reconcile: order %s left pending: %s", order_id, type(exc).__name__)
+
+
+def _reconcile_loop(stop: threading.Event) -> None:
+    while not stop.wait(RECONCILE_INTERVAL_S):
+        reconcile_overdue()
 
 
 @app.get("/orders/{order_id}")
