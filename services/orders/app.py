@@ -5,10 +5,12 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -53,6 +55,19 @@ ORDERS: dict[str, dict] = {}
 PENDING_SINCE: dict[str, float] = {}  # order id -> monotonic time, only while pending
 SEEN_EVENTS: set[str] = set()
 LOCK = threading.Lock()
+
+
+@dataclass
+class KeyRecord:
+    """What one customer's Idempotency-Key is buying."""
+    fingerprint: str
+    order: dict | None = None
+    in_flight: bool = True
+
+
+ORDER_KEYS: dict[tuple[str, str], KeyRecord] = {}  # (email, key): customers can't collide
+# Fingerprints cover the card number, so they are keyed: a plain hash of a PAN can be brute-forced.
+FINGERPRINT_KEY = secrets.token_bytes(32)
 
 
 class OrderRequest(BaseModel):
@@ -131,9 +146,56 @@ def _charge(order: dict, card_number: str) -> str:
 
 
 @app.post("/orders", status_code=201)
-def create_order(req: OrderRequest, authorization: str = Header(default="")):
+def create_order(req: OrderRequest, authorization: str = Header(default=""),
+                 idempotency_key: str | None = Header(default=None)):
+    """Place an order. With an Idempotency-Key, repeating the request can't place a second one."""
     email = _user(authorization)
+    if idempotency_key is None:
+        return _order_response(_place_order(req, email))
+    if not 1 <= len(idempotency_key) <= 255:
+        raise HTTPException(status_code=400, detail="Idempotency-Key must be 1-255 characters")
 
+    key = (email, idempotency_key)
+    fingerprint = hmac.new(FINGERPRINT_KEY, req.model_dump_json().encode(),
+                           hashlib.sha256).hexdigest()
+    with LOCK:
+        record = ORDER_KEYS.get(key)
+        owner = record is None
+        if owner:
+            record = ORDER_KEYS[key] = KeyRecord(fingerprint)
+        elif record.fingerprint != fingerprint:
+            raise HTTPException(status_code=422, detail="Idempotency-Key was already used with "
+                                                        "different parameters")
+        elif record.in_flight:
+            # Retry-After tells this 409 apart from "insufficient stock".
+            raise HTTPException(status_code=409, headers={"Retry-After": "1"},
+                                detail="a request with this Idempotency-Key is still in progress")
+    if not owner:
+        return _order_response(record.order, replayed=True)
+
+    try:
+        _place_order(req, email, record)
+    finally:
+        with LOCK:
+            record.in_flight = False
+            if record.order is None:  # nothing was bought, so the key must stay usable
+                del ORDER_KEYS[key]
+    return _order_response(record.order)
+
+
+def _order_response(order: dict, replayed: bool = False) -> JSONResponse:
+    """Answer with the order as it is now, so a replay reports a payment settled since."""
+    with LOCK:
+        order = dict(order)
+    headers = {"Idempotency-Replayed": "true"} if replayed else {}
+    if order["status"] == "payment_failed":
+        return JSONResponse(status_code=402, content={"detail": "payment failed"}, headers=headers)
+    return JSONResponse(status_code=202 if order["status"] == "pending" else 201, content=order,
+                        headers=headers)
+
+
+def _place_order(req: OrderRequest, email: str, record: KeyRecord | None = None) -> dict:
+    """Reserve, charge and settle one new order. An HTTPException means nothing was bought."""
     product = http.get(f"{CATALOG_URL}/products/{req.product_id}")
     if product.status_code == 404:
         raise HTTPException(status_code=404, detail="product not found")
@@ -152,6 +214,8 @@ def create_order(req: OrderRequest, authorization: str = Header(default="")):
     with LOCK:
         ORDERS[order_id] = order
         PENDING_SINCE[order_id] = time.monotonic()
+        if record:  # before charging: from here on, a retry must find this order
+            record.order = order
 
     outcome = _charge(order, req.card_number)
     if outcome == "paid":
@@ -159,14 +223,11 @@ def create_order(req: OrderRequest, authorization: str = Header(default="")):
     elif outcome in ("declined", "unavailable"):
         _settle(order_id, "payment_failed")
     if outcome == "unavailable":
+        if record:  # certainly not charged: let the customer try again with the same key
+            record.order = None
         raise HTTPException(status_code=503, detail="payment provider unavailable")
-
     # With an unknown outcome the webhook may still have settled the order by now.
-    with LOCK:
-        result = dict(order)
-    if result["status"] == "payment_failed":
-        raise HTTPException(status_code=402, detail="payment failed")
-    return JSONResponse(status_code=202 if result["status"] == "pending" else 201, content=result)
+    return order
 
 
 def reconcile(order_id: str) -> str:

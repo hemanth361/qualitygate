@@ -1,6 +1,7 @@
 """Run a command against all five services without Docker.
 
 Usage: python tools/local_stack.py pytest tests/payments -n 4 --dist loadgroup
+Set STACK_PORT_OFFSET=100 to run a second, separate stack at the same time.
 """
 import os
 import subprocess
@@ -11,11 +12,14 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PORTS = {"auth": 8001, "catalog": 8002, "payments": 8004, "orders": 8003, "web": 8080}
+OFFSET = int(os.getenv("STACK_PORT_OFFSET", "0"))
+PORTS = {name: port + OFFSET for name, port in
+         {"auth": 8001, "catalog": 8002, "payments": 8004, "orders": 8003, "web": 8080}.items()}
 ENV = {
     "TEST_MODE": "1",
     "SEED_STOCK": "100000",
-    "WEBHOOK_URL": "http://127.0.0.1:8003/webhooks/payments",
+    **{f"{name.upper()}_URL": f"http://127.0.0.1:{port}" for name, port in PORTS.items()},
+    "WEBHOOK_URL": f"http://127.0.0.1:{PORTS['orders']}/webhooks/payments",
     "WEBHOOK_SECRET": "whsec_sandbox_only",
 }
 
@@ -48,7 +52,7 @@ def main(command: list[str]) -> int:
                     log.seek(0)
                     sys.exit("services did not start:\n" + log.read().decode(errors="replace"))
                 time.sleep(0.2)
-            code = subprocess.run(command, cwd=ROOT, check=False).returncode
+            code = subprocess.run(command, cwd=ROOT, env=os.environ | ENV, check=False).returncode
         finally:
             for p in procs:
                 p.terminate()

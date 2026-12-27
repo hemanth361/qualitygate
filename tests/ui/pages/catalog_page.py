@@ -7,10 +7,13 @@ class CatalogPage(BasePage):
     def product(self, product_id: int):
         return self.by_testid(f"product-{product_id}")
 
-    def buy(self, product_id: int, card_number: str | None = None) -> "OrderResultPage":
+    def buy(self, product_id: int, card_number: str | None = None,
+            clicks: int = 1) -> "OrderResultPage":
         if card_number:
             self.by_testid(f"card-{product_id}").fill(card_number)
-        self.by_testid(f"buy-{product_id}").click()
+        # Held down for 100 ms like a real click; browsers merge instant ones into a single submit.
+        self.by_testid(f"buy-{product_id}").click(click_count=clicks,
+                                                  delay=100 if clicks > 1 else 0)
         return OrderResultPage(self.page)
 
 

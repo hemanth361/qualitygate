@@ -17,7 +17,7 @@ payments:
 	pytest tests/payments -n 4 --dist loadgroup --alluredir=allure-results
 
 ui:
-	pytest tests/ui --browser chromium --browser firefox --browser webkit -n 3 --alluredir=allure-results
+	pytest tests/ui --browser chromium --browser firefox --browser webkit -n 3 --dist loadgroup --alluredir=allure-results
 
 contract:
 	pytest tests/contract -k consumer --alluredir=allure-results

@@ -16,7 +16,7 @@ flowchart LR
     U[Browser / Playwright] --> W[web :8080]
     W --> A[auth :8001]
     W --> C[catalog :8002]
-    W --> O[orders :8003]
+    W -->|Idempotency-Key| O[orders :8003]
     O --> A
     O --> C
     O -->|Idempotency-Key| P[payments :8004]
@@ -69,6 +69,11 @@ No card network is involved. As in a real provider's test mode, the card number 
 | Same key, different amount or card | 422, original charge untouched |
 | Forged, altered, stale or replayed webhook | Rejected or acknowledged as a duplicate; the order does not change |
 | Webhook amount differs from the order | Acknowledged but ignored |
+| Buy button double-clicked | One order; the second request waits for the first and shows its result |
+| Order repeated with the same `Idempotency-Key` | The first order, with its current payment status |
+| Order fails before anything is bought (sold out, provider down) | The key stays usable, so trying again works |
+
+**Why a repeated order gets the current status.** Payment APIs usually replay the stored response. Here the first answer can be 202 `pending`, and repeating that forever would hide that the webhook has since settled the payment. So the key remembers the order, not the response.
 
 **Why the reconciler cancels instead of looking.** If the provider shows no charge, that isn't proof there won't be one: a delayed request may still arrive. Returning the stock then, and taking the money a moment later, is the worst outcome. `POST /charges/cancel` reads and closes the idempotency key in one step, so the answer is either the charge that was made or a guarantee that none can follow. If a charge is still running it answers 409 and the order waits for the next pass.
 
@@ -91,18 +96,29 @@ Reconciliation, added 2026-12-27 (Windows laptop, services as local processes):
 | API, contract and Chromium UI tests | 21, 4 and 6 passed |
 | Deliberately broken versions of the reconciler and the cancel endpoint | 13 of 13 caught (cancel that only looks, provider outage read as "not charged", no grace period, stock returned twice, ...) |
 
+Order idempotency, added 2026-12-27 (same laptop):
+
+| Check | Result |
+|---|---|
+| Payment tests, now 78 | 78 passed, together with the 21 API tests, in 30 s on 4 workers |
+| Chromium UI tests, now 8 | 8 passed, including a real double click that submits the form twice |
+| Deliberately broken versions of the orders service and the storefront | 21 of 21 caught (key shared between customers, key burned by an outage, conflict shown to the customer, new key per attempt, ...) |
+
 Defects in the earlier services that this work fixed:
 
 - A declined payment kept its stock reserved forever.
 - An invalid order request got its card number echoed back in FastAPI's default 422 body.
 - Stock was checked and decremented in two unguarded steps, so parallel orders could oversell. Found by reading the code; no test reproduces it.
+- A double-clicked Buy button placed and charged two orders.
+- When the orders service was slow, the storefront said "please retry", although the order might already have been placed.
 
 ### Limits
 
 - State is in memory, so keys, orders and seen events are lost on restart, and keys never expire.
 - The reconciler covers orders that are still pending in memory. If returning stock to the catalog fails, it is logged but not retried.
 - A captured amount that differs from the order is logged on every pass and left for a person; nothing refunds it.
-- `POST /orders` takes no idempotency key itself, so a double-clicked Buy button still makes two orders.
+- The key on `POST /orders` is optional, so an API client that doesn't send one can still place duplicates.
+- If the catalog reserves stock but its answer is lost, the order fails and that stock stays reserved.
 - This tests the integration pattern against a simulator, not Stripe's or Razorpay's own sandbox.
 
 ## Run it locally
@@ -123,7 +139,7 @@ make down
 
 Run only the critical path: `pytest -m smoke`.
 
-Without Docker: `python tools/local_stack.py pytest tests/payments -n 4 --dist loadgroup` starts the five services, runs the command and stops them.
+Without Docker: `python tools/local_stack.py pytest tests/payments -n 4 --dist loadgroup` starts the five services, runs the command and stops them. Set `STACK_PORT_OFFSET=100` to run a second stack next to the first.
 
 ## Project layout
 
@@ -156,7 +172,6 @@ flowchart LR
 
 ## Roadmap
 
-- Idempotency key on `POST /orders`
 - Demo GIF
 - Pact Broker with `can-i-deploy` checks
 - Visual regression snapshots for the storefront

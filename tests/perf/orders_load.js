@@ -37,7 +37,8 @@ export function setup() {
 export default function ({ token }) {
   const res = http.post(`${ORDERS}/orders`,
     JSON.stringify({ product_id: 1, quantity: 1, card_number: "4242424242424242" }),
-    { headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    { headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`,
+                 "Idempotency-Key": `${Date.now()}-${__VU}-${__ITER}` },
       tags: { name: "create_order" } });
   check(res, {
     "status is 201": (r) => r.status === 201,

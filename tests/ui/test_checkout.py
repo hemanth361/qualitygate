@@ -2,10 +2,11 @@
 import re
 
 import pytest
+import requests
 from playwright.sync_api import expect
 
-from tests.config import DECLINED_CARD, DEMO_USER, URLS
-from tests.payments.cards import RESPONSE_LOST
+from tests.config import DECLINED_CARD, DEMO_USER, GOOD_CARD, URLS
+from tests.payments.cards import RESPONSE_LOST, SLOW_PROCESSING
 from tests.ui.pages.catalog_page import CatalogPage
 from tests.ui.pages.login_page import LoginPage
 
@@ -49,3 +50,22 @@ def test_declined_card_shows_payment_error(catalog):
 def test_unconfirmed_payment_tells_customer_not_to_pay_again(catalog):
     result = catalog.buy(1, card_number=RESPONSE_LOST)
     expect(result.pending).to_contain_text("do not pay again")
+
+
+@pytest.mark.xdist_group("inventory")
+def test_double_click_on_buy_places_one_order(catalog, reset_stock):
+    def stock():
+        return requests.get(f"{URLS['catalog']}/products/2", timeout=10).json()["stock"]
+
+    before, sent = stock(), []
+    catalog.page.on("request", lambda r: sent.append(r) if "/buy/" in r.url else None)
+    result = catalog.buy(2, card_number=SLOW_PROCESSING, clicks=2)
+    expect(result.confirmation).to_be_visible()
+    assert len(sent) == 2, "the browser must really submit twice for this test to mean anything"
+    assert stock() == before - 1
+
+
+def test_going_back_after_a_decline_allows_another_card(catalog):
+    expect(catalog.buy(1, card_number=DECLINED_CARD).error).to_be_visible()
+    catalog.page.go_back()
+    expect(catalog.buy(1, card_number=GOOD_CARD).confirmation).to_be_visible()

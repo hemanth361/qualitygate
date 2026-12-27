@@ -4,11 +4,9 @@ The orders service runs in-process here, with its own orders and a fast reconcil
 real auth, catalog and payments services. The deployed one waits a minute, and speeding that up
 would settle the orders other tests need to stay pending.
 """
-import importlib.util
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import httpx
 import pytest
@@ -21,22 +19,19 @@ from tests.payments.cards import (
     RESPONSE_AND_WEBHOOK_LOST,
     SLOW_PROCESSING,
 )
-from tests.payments.helpers import event_for, poll, signature
+from tests.payments.helpers import event_for, load_service, poll, signature
 
 pytestmark = pytest.mark.payments
 # Tests that compare exact stock buy product 2 on one worker; the rest buy product 1 in parallel.
 counts_stock = pytest.mark.xdist_group("inventory")
 
-APP = Path(__file__).resolve().parents[2] / "services" / "orders" / "app.py"
 SECRET = "whsec_reconcile_test"
 
 
 @pytest.fixture
 def orders():
     """The orders module with its background loop effectively off: tests call it directly."""
-    spec = importlib.util.spec_from_file_location("orders_under_test", APP)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_service("orders")
     module.AUTH_URL, module.CATALOG_URL, module.PAYMENTS_URL = (
         URLS["auth"], URLS["catalog"], URLS["payments"])
     module.WEBHOOK_SECRET = SECRET

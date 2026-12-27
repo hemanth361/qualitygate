@@ -1,10 +1,23 @@
 import hashlib
 import hmac
+import importlib.util
 import json
 import time
 import uuid
+from pathlib import Path
 
 from tests.config import URLS, WEBHOOK_SECRET, ApiClient
+
+SERVICES = Path(__file__).resolve().parents[2] / "services"
+
+
+def load_service(name: str):
+    """A private copy of a service's module, for tests that need to change its settings."""
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test",
+                                                  SERVICES / name / "app.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def poll(probe, want, timeout: float = 8):

@@ -1,5 +1,8 @@
 """Web storefront: server-rendered pages that call the backend services."""
 import os
+import time
+import uuid
+from typing import Annotated
 
 import httpx
 from fastapi import FastAPI, Form, Request
@@ -15,6 +18,10 @@ ORDERS_URL = os.getenv("ORDERS_URL", "http://127.0.0.1:8003")
 # instead of hanging on httpx's implicit default.
 TIMEOUT = float(os.getenv("DOWNSTREAM_TIMEOUT_S", "3"))
 http = httpx.Client(timeout=TIMEOUT)
+
+# How long a customer waits for an order before being told it is still being confirmed.
+ORDER_WAIT_S = float(os.getenv("ORDER_WAIT_S", "8"))
+ORDER_POLL_S = 0.25
 
 
 def page(body: str) -> HTMLResponse:
@@ -56,27 +63,61 @@ def products(request: Request):
     cards = "".join(
         f"""<div class="card" data-testid="product-{p['id']}"><b>{p['name']}</b>
 <span data-testid="price">${p['price']:.2f}</span> · stock {p['stock']}
-<form method="post" action="/buy/{p['id']}"><input name="card_number" value="4242424242424242"
+<form method="post" action="/buy/{p['id']}">
+<input type="hidden" name="idempotency_key" value="{uuid.uuid4()}" autocomplete="off">
+<input name="card_number" value="4242424242424242"
 data-testid="card-{p['id']}"><button data-testid="buy-{p['id']}">Buy</button></form></div>"""
         for p in items)
-    return page(cards)
+    # One key per form shown. A cached copy would reuse the key of an order already placed.
+    response = page(cards)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _place_order(token: str, order: dict, key: str) -> httpx.Response | None:
+    """Send the order until it gets an answer; None means it may have been placed.
+
+    A double click makes two requests and the browser shows only the second one's page, so that
+    one has to wait for the first to finish rather than report a conflict.
+    """
+    maybe_placed = False
+    deadline = time.monotonic() + ORDER_WAIT_S
+    while True:
+        try:
+            r = http.post(f"{ORDERS_URL}/orders", json=order, headers={
+                "Authorization": f"Bearer {token}", "Idempotency-Key": key})
+            if not (r.status_code == 409 and "Retry-After" in r.headers):
+                return r
+            maybe_placed = True
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if not maybe_placed:
+                raise
+        except httpx.TransportError:
+            maybe_placed = True
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(ORDER_POLL_S)
 
 
 @app.post("/buy/{product_id}", response_class=HTMLResponse)
-def buy(product_id: int, request: Request, card_number: str = Form(...)):
+def buy(product_id: int, request: Request, idempotency_key: Annotated[uuid.UUID, Form()],
+        card_number: str = Form(...)):
     token = request.cookies.get("token", "")
     try:
-        r = http.post(f"{ORDERS_URL}/orders", headers={"Authorization": f"Bearer {token}"},
-                      json={"product_id": product_id, "quantity": 1, "card_number": card_number})
-    except httpx.TimeoutException:
+        r = _place_order(token, {"product_id": product_id, "quantity": 1,
+                                 "card_number": card_number}, str(idempotency_key))
+    except (httpx.ConnectError, httpx.ConnectTimeout):  # never sent, so trying again is safe
         return HTMLResponse(page('<p class="error" data-testid="order-error">Order failed: '
                                  'service unavailable, please retry</p>').body, status_code=503)
-    if r.status_code == 202:
+    if r is None or r.status_code == 202:
         return page('<p data-testid="order-pending">Order received. We are confirming your payment; '
                     'do not pay again.</p><a href="/products">Continue shopping</a>')
     if r.status_code != 201:
+        # The storefront's own requests are valid, so a 422 means the form's key was already used.
+        reason = ("this form was already used for another order, please start again"
+                  if r.status_code == 422 else r.json().get("detail"))
         return page(f'<p class="error" data-testid="order-error">Order failed: '
-                    f'{r.json().get("detail")}</p><a href="/products">Back</a>')
+                    f'{reason}</p><a href="/products">Back</a>')
     o = r.json()
     return page(f"""<p data-testid="order-confirmation">Order confirmed</p>
 <p>Order <code data-testid="order-id">{o['order_id']}</code> · total
