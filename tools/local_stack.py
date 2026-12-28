@@ -39,6 +39,8 @@ def main(command: list[str]) -> int:
         sys.exit(f"ports already serving: {taken}; stop that stack first")
     if command[0] == "pytest":
         command = [sys.executable, "-m", *command]
+    elif command[0] == "python":  # this interpreter, not whichever one is first on PATH
+        command = [sys.executable, *command[1:]]
 
     with tempfile.TemporaryFile() as log:
         procs = [subprocess.Popen(

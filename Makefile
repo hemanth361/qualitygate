@@ -1,4 +1,4 @@
-.PHONY: install up down api payments ui contract perf quarantine report all
+.PHONY: install lint demo up down api payments ui contract perf quarantine report all
 
 install:
 	pip install -r requirements.txt
@@ -22,6 +22,12 @@ ui:
 contract:
 	pytest tests/contract -k consumer --alluredir=allure-results
 	pytest tests/contract -k provider --alluredir=allure-results
+
+lint:
+	ruff check .
+
+demo:
+	python -m tools.record_demo
 
 perf:
 	k6 run tests/perf/orders_load.js

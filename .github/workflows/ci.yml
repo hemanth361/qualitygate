@@ -28,6 +28,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip }
       - run: pip install -r requirements.txt
+      - name: Lint
+        run: ruff check .
       - name: Start services
         run: docker compose up -d --build --wait
       - name: API tests (parallel, stock-sensitive tests grouped)
@@ -84,6 +86,13 @@ jobs:
           --splits 2 --group ${{ matrix.shard }}
           --reruns 2 --tracing retain-on-failure --screenshot only-on-failure
           --alluredir=allure-results
+      # Fails if any result shown in the README's demo is no longer true.
+      - name: Re-record the demo GIF
+        if: matrix.browser == 'chromium' && matrix.shard == 1
+        run: python -m tools.record_demo results/demo.gif
+      - uses: actions/upload-artifact@v4
+        if: matrix.browser == 'chromium' && matrix.shard == 1
+        with: { name: demo-gif, path: results/demo.gif }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "allure-ui-${{ matrix.browser }}-${{ matrix.shard }}", path: allure-results }

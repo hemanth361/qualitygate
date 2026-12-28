@@ -2,6 +2,7 @@
 import os
 import time
 import uuid
+from html import escape
 from typing import Annotated
 
 import httpx
@@ -26,8 +27,17 @@ ORDER_POLL_S = 0.25
 
 def page(body: str) -> HTMLResponse:
     return HTMLResponse(f"""<!doctype html><html><head><title>QualityGate Shop</title>
-<style>body{{font-family:sans-serif;max-width:720px;margin:2rem auto}}
-.card{{border:1px solid #ddd;padding:1rem;margin:.5rem 0;border-radius:8px}}
+<style>
+body{{font:14px/1.5 Inter,"Segoe UI",system-ui,sans-serif;color:#171717;max-width:640px;
+margin:2rem auto;padding:0 1rem}}
+h1{{font-size:22px;font-weight:600;letter-spacing:-.02em}}
+a{{color:inherit}}
+.card{{border:1px solid #e5e5e5;border-radius:2px;padding:1rem;margin:.5rem 0}}
+.card form{{margin-top:.75rem}}
+input{{font:inherit;height:36px;box-sizing:border-box;padding:0 .75rem;border:1px solid #e5e5e5;
+border-radius:2px;margin:.25rem .5rem .25rem 0}}
+button{{font:inherit;font-weight:500;height:36px;padding:0 1.25rem;border:0;border-radius:2px;
+background:#171717;color:#fff;cursor:pointer}}
 .error{{color:#b00020}}</style></head><body><h1>QualityGate Shop</h1>{body}</body></html>""")
 
 
@@ -38,7 +48,7 @@ def health():
 
 @app.get("/", response_class=HTMLResponse)
 def login_form(error: str = ""):
-    err = f'<p class="error" data-testid="login-error">{error}</p>' if error else ""
+    err = f'<p class="error" data-testid="login-error">{escape(error)}</p>' if error else ""
     return page(f"""{err}<form method="post" action="/login" data-testid="login-form">
 <label>Email <input name="email" data-testid="email"></label><br>
 <label>Password <input name="password" type="password" data-testid="password"></label><br>
@@ -61,7 +71,7 @@ def products(request: Request):
         return RedirectResponse("/", status_code=303)
     items = http.get(f"{CATALOG_URL}/products").json()
     cards = "".join(
-        f"""<div class="card" data-testid="product-{p['id']}"><b>{p['name']}</b>
+        f"""<div class="card" data-testid="product-{p['id']}"><b>{escape(p['name'])}</b>
 <span data-testid="price">${p['price']:.2f}</span> · stock {p['stock']}
 <form method="post" action="/buy/{p['id']}">
 <input type="hidden" name="idempotency_key" value="{uuid.uuid4()}" autocomplete="off">
@@ -99,6 +109,11 @@ def _place_order(token: str, order: dict, key: str) -> httpx.Response | None:
         time.sleep(ORDER_POLL_S)
 
 
+def _order_number(order: dict) -> str:
+    return (f"""<p>Order <code data-testid="order-id">{escape(order['order_id'])}</code> · total
+<span data-testid="order-total">${order['total']:.2f}</span></p>""")
+
+
 @app.post("/buy/{product_id}", response_class=HTMLResponse)
 def buy(product_id: int, request: Request, idempotency_key: Annotated[uuid.UUID, Form()],
         card_number: str = Form(...)):
@@ -110,15 +125,16 @@ def buy(product_id: int, request: Request, idempotency_key: Annotated[uuid.UUID,
         return HTMLResponse(page('<p class="error" data-testid="order-error">Order failed: '
                                  'service unavailable, please retry</p>').body, status_code=503)
     if r is None or r.status_code == 202:
+        # Without an answer there is no order number to show yet.
+        number = "" if r is None else _order_number(r.json())
         return page('<p data-testid="order-pending">Order received. We are confirming your payment; '
-                    'do not pay again.</p><a href="/products">Continue shopping</a>')
+                    f'do not pay again.</p>{number}<a href="/products">Continue shopping</a>')
     if r.status_code != 201:
         # The storefront's own requests are valid, so a 422 means the form's key was already used.
         reason = ("this form was already used for another order, please start again"
-                  if r.status_code == 422 else r.json().get("detail"))
+                  if r.status_code == 422 else str(r.json().get("detail")))
         return page(f'<p class="error" data-testid="order-error">Order failed: '
-                    f'{reason}</p><a href="/products">Back</a>')
+                    f'{escape(reason)}</p><a href="/products">Back</a>')
     o = r.json()
     return page(f"""<p data-testid="order-confirmation">Order confirmed</p>
-<p>Order <code data-testid="order-id">{o['order_id']}</code> · total
-<span data-testid="order-total">${o['total']:.2f}</span></p><a href="/products">Continue shopping</a>""")
+{_order_number(o)}<a href="/products">Continue shopping</a>""")

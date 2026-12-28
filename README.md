@@ -7,6 +7,10 @@
 
 QualityGate tests a small e-commerce system built from four FastAPI services plus a web storefront. It shows how I structure test automation for distributed systems: test pyramid layering, isolated and parallel-safe tests, consumer-driven contracts between services, SLO-based load gates, and automatic quarantine of flaky tests.
 
+![Four purchases in the storefront, each next to the order status, charges and stock measured during the recording](docs/demo.gif)
+
+*A normal purchase, a declined card, a double click, and a payment whose answer is lost. `tools/record_demo.py` checks every figure while recording and fails if one is wrong; CI re-records it on every push.*
+
 ---
 
 ## Architecture
@@ -110,6 +114,7 @@ Defects in the earlier services that this work fixed:
 - An invalid order request got its card number echoed back in FastAPI's default 422 body.
 - Stock was checked and decremented in two unguarded steps, so parallel orders could oversell. Found by reading the code; no test reproduces it.
 - A double-clicked Buy button placed and charged two orders.
+- The storefront put the `?error=` text from the URL into the login page unescaped, so a crafted link could run a script there (reflected XSS). Product names, order errors and order numbers were unescaped too. All are now escaped, with a test for each.
 - When the orders service was slow, the storefront said "please retry", although the order might already have been placed.
 
 ### Limits
@@ -132,6 +137,8 @@ make api         # API tests in parallel
 make payments    # idempotency, webhooks, failure paths
 make contract    # Pact consumer, then provider verification
 make ui          # UI tests on all 3 browsers
+make demo        # re-record docs/demo.gif (resets stock)
+make lint        # ruff
 make perf        # k6 load test with SLO thresholds
 make report      # open the Allure report
 make down
@@ -157,6 +164,7 @@ tests/
 tools/
   flaky_quarantine.py
   local_stack.py     run the services without Docker
+  record_demo.py     record and check docs/demo.gif
 .github/workflows/ci.yml
 ```
 
@@ -172,6 +180,5 @@ flowchart LR
 
 ## Roadmap
 
-- Demo GIF
 - Pact Broker with `can-i-deploy` checks
 - Visual regression snapshots for the storefront

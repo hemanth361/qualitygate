@@ -47,9 +47,11 @@ def test_declined_card_shows_payment_error(catalog):
     expect(result.error).to_contain_text("payment failed")
 
 
-def test_unconfirmed_payment_tells_customer_not_to_pay_again(catalog):
+def test_unconfirmed_payment_tells_customer_not_to_pay_again(catalog, orders_api):
     result = catalog.buy(1, card_number=RESPONSE_LOST)
     expect(result.pending).to_contain_text("do not pay again")
+    order_id = result.order_id.inner_text()
+    assert orders_api.get(f"/orders/{order_id}").json()["total"] == 49.99
 
 
 @pytest.mark.xdist_group("inventory")
